@@ -150,6 +150,8 @@ def run_eval(args, mode: str):
         eval_command.extend(["--tokenizer", args.tokenizer])
     if clustered:
         eval_command.extend(["--wm_clustering", "true"])
+        if args.wm_ngram == 0:  # h=0 has its own clusters; the default select is for h>0
+            eval_command.extend(["--clustering_select_path", "models/moshi_configs_h0.json"])
 
     command = list(eval_command)
     print("Running:")

@@ -1,6 +1,6 @@
 # Hidden in Plain Tokens: Simply Robust, Gradient-Free Watermark for Synthetic Audio
 
-## NOTE: An issue was flagged in this paper. I am fixing it and will update the paper and code soon! 
+## Erratum: The released detector gave miscalibrated p-values (FPR above nominal). The code here is fixed and ships revised clusterings. See the [erratum](https://g-milis.github.io/files/nograd-erratum.pdf) for the correction and revised results.
 
 This repository contains the code for the ICML 2026 paper above. The method is a training-free watermark for autoregressive audio generators. It works at the token level, but detection is performed on a clustered vocabulary built from retokenization confusion, which makes the watermark substantially less sensitive to codec inconsistencies after decode-encode round trips and downstream audio modifications.
 
@@ -91,13 +91,14 @@ python -m evals.main_wm \
     --wm_streams 1 2 3 4 \
     --wm_delta 2.0 \
     --wm_ngram 0 \
-    --wm_clustering true
+    --wm_clustering true \
+    --clustering_select_path models/moshi_configs_h0.json
 ```
 
 The default clustering assets for this path are:
 
-- `models/embeddings/mimi_leiden_clusterings_trainonly_allparams.pkl`
-- `models/moshi_configs.json`
+- `models/embeddings/mimi_clusterings_valid.pkl`
+- `models/moshi_configs.json` ($h>0$), `models/moshi_configs_h0.json` ($h=0$)
 
 Quick demo:
 
@@ -132,8 +133,8 @@ python -m evals.main_wm_music \
 
 The default clustering assets for this path are:
 
-- `models/embeddings/encodec_leiden_clusterings_trainonly_allparams.pkl`
-- `models/encodec_configs.json`
+- `models/embeddings/encodec_clusterings_valid.pkl`
+- `models/encodec_configs_valid.json`
 
 Quick demo:
 
@@ -219,7 +220,7 @@ The precomputed clustering pickles in `models/embeddings/` are the defaults used
 by all main evaluation scripts — **you do not need to rebuild them to run the
 watermarking evaluations**.
 
-To rebuild cluster maps from new audio data, follow the three steps below.
+To rebuild cluster maps from new audio data, follow the two steps below.
 
 ### Step 1 — Retokenization (RCC token pairs)
 
@@ -245,45 +246,21 @@ python reconstruction.py \
 Each sample is saved as a subdirectory containing `orig_tokens.txt` and
 `roundtrip_tokens.txt` (one line per codec channel, space-separated token ids).
 
-### Step 2 — Confusion matrix
+### Step 2 — Clustering
 
-`clustering.py` reads the token-pair files and accumulates a
-`(vocab_size × vocab_size)` confusion matrix that records how often token `i`
-round-trips to token `j`.
-
-For CosyVoice and Spark-TTS this step is handled automatically inside
-`clustering.py` when you point `--samples_train_dir` at the Step 1 output.
-
-For Mimi and EnCodec, pass the directory that contains the pre-built
-`confusion_trainonly_{ch}.npy` files via `--matrix_dir` (or place them in the
-default path `outputs/confusion/matrices_new` for Mimi,
-`outputs/confusion/matrices_encodec` for EnCodec).
-
-### Step 3 — Community detection (Leiden)
-
-`clustering.py` constructs a directed weighted graph from the confusion
-matrix (edges are filtered by a minimum co-occurrence count) and runs the Leiden
-algorithm to find vocabulary communities. The result is saved as a `.pkl` file
-indexed by `(min_count, resolution)` hyperparameter pairs:
+`scripts/build_clustering.py` counts how often each token round-trips to each other
+token and greedily merges the tokens the round trip confuses most, with a cap on
+cluster size. It writes the shipped `*_valid.pkl` files. Fit it on round trips of
+unwatermarked generations of each model (Step 1 on generated audio):
 
 ```bash
-# Mimi — expects .npy matrix files in outputs/confusion/matrices_new/
-python clustering.py --model mimi
-
-# EnCodec — expects .npy matrix files in outputs/confusion/matrices_encodec/
-python clustering.py --model encodec
-
-# CosyVoice — builds matrix from token-pair files, then clusters
-python clustering.py --model cosyvoice \
-    --samples_train_dir outputs/rcc/cosyvoice
-
-# Spark-TTS
-python clustering.py --model sparktts \
-    --samples_train_dir outputs/rcc/sparktts
+python scripts/build_clustering.py mimi outputs/rcc/mimi
+python scripts/build_clustering.py encodec outputs/rcc/encodec
+python scripts/build_clustering.py cosyvoice outputs/rcc/cosyvoice
+python scripts/build_clustering.py sparktts outputs/rcc/sparktts
 ```
 
-Optional overrides: `--matrix_dir`, `--output_pkl`, `--counts` (comma-separated
-min-count thresholds), `--resolutions` (comma-separated Leiden resolution values).
+Use `--out` to write elsewhere.
 
 
 ## Acknowledgements

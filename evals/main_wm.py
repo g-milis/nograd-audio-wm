@@ -79,8 +79,8 @@ def load_clustering_maps(clusters_pkl_path, select_map=None, device="cpu", vocab
     Returns a maps structure compatible with the rest of the script:
       maps[channel_index][method][min_count] = (k_actual, full_map_tensor)
 
-    If select_map is provided it should map channel_name -> selection string like
-      "leiden_10_res1.0".
+    If select_map is provided it should map channel_name -> a key of that channel: a plain name
+      ("h0", "h1", "revised") or a Leiden grid point "leiden_10_res1.0" for (10, 1.0).
     In that case only the requested (min_count, res) for those channels are loaded.
     Otherwise, all keys for each channel are loaded.
     """
@@ -106,11 +106,13 @@ def load_clustering_maps(clusters_pkl_path, select_map=None, device="cpu", vocab
 
         if selected_key is not None:
             sel = select_map[selected_key]
-            left, res_part = sel.split("_res", 1)
-            method, cnt_str = left.rsplit("_", 1)
-            cnt = int(cnt_str)
-            res = float(res_part)
-            labels = channel_data[(cnt, res)]
+            if sel in channel_data:  # revised clusterings are stored under plain names ("h0", "h1", "revised")
+                method, cnt, labels = sel, 0, channel_data[sel]
+            else:  # Leiden grids are keyed by (min_count, resolution), selected as "leiden_<count>_res<resolution>"
+                left, res_part = sel.split("_res", 1)
+                method, cnt_str = left.rsplit("_", 1)
+                cnt = int(cnt_str)
+                labels = channel_data[(cnt, float(res_part))]
             cmap = torch.as_tensor(np.asarray(labels), device=device, dtype=torch.long)
 
             full_map = torch.full((vocab_size,), -1, device=device, dtype=torch.long)
@@ -165,7 +167,7 @@ def build_stream_ngrams_from_full_stream(stream_tokens: torch.Tensor, wm_ngram: 
         rows.append(ctx.unsqueeze(0))  # 1 x n
     return torch.cat(rows, dim=0)  # T x n
 
-def compute_watermark_scores(wm_stream, ngrams, audio_vocab_size, gamma, wm_seed, device='cpu', clustering_map=None):
+def compute_watermark_scores(wm_stream, ngrams, audio_vocab_size, gamma, wm_seed, device='cpu', clustering_map=None, context_map=None):
     """Compute watermark scores for a given stream of tokens.
     ngrams may be:
       - shape (1, n): same ngram used for all tokens (backwards compatible)
@@ -174,6 +176,8 @@ def compute_watermark_scores(wm_stream, ngrams, audio_vocab_size, gamma, wm_seed
     """
     # Track unseen tokens
     seen_tokens = set()
+    if context_map is None:
+        context_map = clustering_map
     green_mask = torch.zeros_like(wm_stream, dtype=torch.bool)
     to_score_mask = torch.zeros_like(wm_stream, dtype=torch.bool)
 
@@ -185,7 +189,7 @@ def compute_watermark_scores(wm_stream, ngrams, audio_vocab_size, gamma, wm_seed
     if ngrams is not None and ngrams.numel() > 0 and ngrams.shape[0] == T:
         # This is executed for h > 0
         # ngrams: T x n
-        per_timestep_hashes = get_wm_window_hash(ngrams, wm_seed, clustering_map=clustering_map)
+        per_timestep_hashes = get_wm_window_hash(ngrams, wm_seed, clustering_map=context_map)
         # ensure it's on CPU / convertible to int per element
         per_timestep_hashes = per_timestep_hashes.cpu()
 
@@ -217,9 +221,10 @@ def compute_watermark_scores(wm_stream, ngrams, audio_vocab_size, gamma, wm_seed
              is_green = token_val in greenlist
 
         green_mask[ii] = is_green
-        if token_val not in seen_tokens:
+        unit = (seed, cluster_id if clustering_map is not None else token_val)
+        if unit not in seen_tokens:
             to_score_mask[ii] = 1
-            seen_tokens.add(token_val)
+            seen_tokens.add(unit)
             
     return green_mask, to_score_mask
 
@@ -410,7 +415,7 @@ def run_watermark_eval(args, clustering_maps=None, config_name="base"):
                     tokens_roundtrip = mimi.encode(synced_audio)  # 1 1 s -> 1 8 s
 
                     # Get watermarked streams
-                    wm_tokens = batch_all_tokens_th[0, args.wm_streams, :]  # w s
+                    wm_tokens = batch_all_tokens_th[idx, args.wm_streams, :]  # w s
                     new_wm_streams = [stream - 1 for stream in args.wm_streams if stream > 0]
                     wm_tokens_roundtrip = tokens_roundtrip[0, new_wm_streams, :] if new_wm_streams else None
                     
@@ -443,6 +448,8 @@ def run_watermark_eval(args, clustering_maps=None, config_name="base"):
                                 # use first audio channel as source; fallback to empty if not present
                                 if audio_stream_index is not None:
                                     audio_stream = wm_tokens[audio_stream_index, :]
+                                    if stream_id == 1:  # generated one step ahead (lm.py): its context is the previous frame
+                                        audio_stream = torch.nn.functional.pad(audio_stream[:-1], (1, 0))
                                     ngrams_for_stream = build_stream_ngrams_from_full_stream(audio_stream, args.wm_ngram, device='cpu')
                                 else:
                                     # no first audio channel available in the selected streams; fallback to empty ngram
@@ -455,6 +462,7 @@ def run_watermark_eval(args, clustering_maps=None, config_name="base"):
                             args.wm_gamma,
                             args.wm_seed,
                             clustering_map=s_map,
+                            context_map=clustering_maps[1] if clustering_maps else None,
                         )
                         orig_greens.append((green_mask * to_score_mask).float().sum().item())
                         orig_scored.append(to_score_mask.float().sum().item())
@@ -484,6 +492,8 @@ def run_watermark_eval(args, clustering_maps=None, config_name="base"):
                                     # depformer stream: use the first audio channel's tokens as source if available
                                     if audio_stream_index is not None:
                                         audio_stream = wm_tokens_roundtrip[audio_stream_index, :]
+                                        if stream_id == 1:
+                                            audio_stream = torch.nn.functional.pad(audio_stream[:-1], (1, 0))
                                         ngrams_for_stream = build_stream_ngrams_from_full_stream(audio_stream, args.wm_ngram, device='cpu')
                                     else:
                                         # fallback to empty ngram if first audio channel not present
@@ -496,6 +506,7 @@ def run_watermark_eval(args, clustering_maps=None, config_name="base"):
                                 args.wm_gamma,
                                 args.wm_seed,
                                 clustering_map=s_map,
+                                context_map=clustering_maps[1] if clustering_maps else None,
                             )
                             greens.append((green_mask * to_score_mask).float().sum().item())
                             scored.append(to_score_mask.float().sum().item())
@@ -630,7 +641,7 @@ def main():
     parser.add_argument(
         "--clustering_pkl",
         type=str,
-        default="models/embeddings/mimi_leiden_clusterings_trainonly_allparams.pkl",
+        default="models/embeddings/mimi_clusterings_valid.pkl",
         help="Path to the Moshi/Mimi clustering pickle used for clustered watermarking.",
     )
     parser.add_argument(

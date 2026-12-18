@@ -93,9 +93,10 @@ def compute_watermark_scores(wm_stream, ngrams, audio_vocab_size, gamma, wm_seed
             assert 0 <= token_val < effective_vocab_size, f"Token {token_val} outside candidate vocab [0,{effective_vocab_size})"
 
         green_mask[ii] = is_green
-        if token_val not in seen_tokens:
+        unit = (seed, clustering_map[token.long()].item() if clustering_map is not None else token_val)
+        if unit not in seen_tokens:
             to_score_mask[ii] = 1
-            seen_tokens.add(token_val)
+            seen_tokens.add(unit)
 
     return green_mask, to_score_mask
 
@@ -168,13 +169,11 @@ def load_configs_select(args):
     with open(args.clustering_pkl, "rb") as f:
         data = pickle.load(f)
     vocab_size = 8192
-    selected_count = 10
-    selected_resolution = 1.0
     current_config_maps = {}
     for s in args.wm_streams:
         s_int = 0
         pkl_key = 0
-        cmap = torch.as_tensor(data[pkl_key][(selected_count, selected_resolution)], device=args.device, dtype=torch.long)
+        cmap = torch.as_tensor(data[pkl_key]["revised"], device=args.device, dtype=torch.long)
         full_map = torch.full((vocab_size,), -1, device=args.device, dtype=torch.long)
         limit = min(len(cmap), vocab_size)
         full_map[:limit] = cmap[:limit]
@@ -419,7 +418,7 @@ def main():
 
     parser.add_argument("--run_mode", type=str, choices=["base", "general", "ablate", "select"], default="base")
     parser.add_argument("--clustering_dir", type=str, default="models/embeddings/clusterings")
-    parser.add_argument("--clustering_pkl", type=str, default="models/embeddings/clusterings_sparktts/leiden_clusterings_trainonly_allparams.pkl")
+    parser.add_argument("--clustering_pkl", type=str, default="models/embeddings/clusterings_sparktts/valid.pkl")
 
     parser.add_argument("--sparktts_model_dir", type=str, default=None,
                         help="Path to a local Spark-TTS checkpoint directory.")

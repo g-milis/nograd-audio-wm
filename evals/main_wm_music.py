@@ -264,13 +264,13 @@ def main():
     parser.add_argument(
         "--clustering_pkl",
         type=str,
-        default="models/embeddings/encodec_leiden_clusterings_trainonly_allparams.pkl",
+        default="models/embeddings/encodec_clusterings_valid.pkl",
         help="Path to the EnCodec clustering pickle used for clustered watermarking.",
     )
     parser.add_argument(
         "--clustering_select_path",
         type=str,
-        default="models/encodec_configs.json",
+        default="models/encodec_configs_valid.json",
         help="Optional JSON file selecting one clustering per EnCodec codebook.",
     )
     parser.add_argument("--encodec_weight", type=str, default=None)

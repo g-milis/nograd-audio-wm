@@ -683,9 +683,9 @@ class LMGen(StreamingModule[_LMGenState]):
                 if self.wm_stream(1+cb_index):  # skip text stream.
                     clustering_map = None
 
-                    # Retrieve the map for hashing context (synonyms) for this depformer stream if provided
+                    # Retrieve the map for hashing context (synonyms): the context is the first audio stream
                     if self.wm_aux_params and "clustering_maps" in self.wm_aux_params:
-                        clustering_map = self.wm_aux_params["clustering_maps"].get(1 + cb_index)
+                        clustering_map = self.wm_aux_params["clustering_maps"][1]
                         self.wm_aux_params["stream_id"] = 1 + cb_index
 
                     # Compute hash only on the first watermarked channel

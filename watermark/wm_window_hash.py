@@ -25,7 +25,7 @@ def get_wm_window_hash(
         else:
             ngrams = ngrams
         for bsz in range(batch_size):
-            window_hash[bsz] = torch.randint(0, 2**31 - 1, (1,)).item()
+            window_hash[bsz] = torch.randint(0, 2**31 - 1, (1,), generator=torch.Generator().manual_seed(seed)).item()
             for ii in range(wm_ngram):
                 window_hash[bsz] ^= ngrams[bsz, ii].item()
         return window_hash
